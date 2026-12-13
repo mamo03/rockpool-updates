@@ -1,0 +1,40 @@
+name: Publish update
+
+# A new version arrives as a push to the branch `incoming`, holding incoming/rockpool.apk and
+# incoming/release.json ({"tag", "name", "notes"}), sent by tools/publish-update.sh in the Rockpool
+# repository. This checks that the APK is signed with Rockpool's key, makes it a release (which is
+# what the app looks for) and deletes the branch, so the APK is kept only in the release.
+on:
+  push:
+    branches: [ incoming ]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the upload
+        uses: actions/checkout@v4
+
+      - name: Check the APK's signing key
+        env:
+          ROCKPOOL_KEY_SHA256: 42138118478cb83de434dcc3913c3b6a40b674593ae0442db76d9631b203ad96
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs incoming/rockpool.apk | tee certs.txt
+          grep -qi "SHA-256 digest: $ROCKPOOL_KEY_SHA256" certs.txt || { echo "::error::rockpool.apk is not signed with Rockpool's key"; exit 1; }
+
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=$(jq -r .tag incoming/release.json)
+          name=$(jq -r .name incoming/release.json)
+          jq -r .notes incoming/release.json > notes.txt
+          gh release create "$tag" incoming/rockpool.apk --repo "$GITHUB_REPOSITORY" --target main --title "$name" --notes-file notes.txt --latest
+
+      - name: Delete the upload branch
+        if: always()
+        run: git push origin --delete incoming
